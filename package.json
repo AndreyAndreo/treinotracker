@@ -1,0 +1,9 @@
+{
+  "name": "treino-tracker",
+  "private": true,
+  "version": "1.0.0",
+  "description": "TreinoTracker — app de treino de página única com sincronização opcional via Netlify Blobs",
+  "dependencies": {
+    "@netlify/blobs": "^11.0.1"
+  }
+}
