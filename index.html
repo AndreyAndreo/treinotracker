@@ -504,7 +504,7 @@ table.rank td.t{font-weight:600}
           <div class="saved" id="savedList"></div>
         </div>
       </div>
-      <p class="note-outside" id="savedNoteOutside">Atualizar rotina salva as cargas de agora no histórico, sem marcar presença. Nova rotina cria um item novo aqui, use só ao trocar de treino de verdade. Presença é marcada pelo botão Registrar treino, na aba Treino.</p>
+      <p class="note-outside" id="savedNoteOutside">Atualizar rotina salva só o nome, os exercícios e a ordem — não mexe em carga nem marca presença. Nova rotina cria um item novo aqui, use só ao trocar de treino de verdade. Carga e presença são registradas pelo botão Registrar treino, na aba Treino.</p>
 
       <div class="side-io">
         <button class="btn sm gh" id="exportBtn">Exportar dados</button>
@@ -580,7 +580,7 @@ table.rank td.t{font-weight:600}
           </div>
           <select class="sel hidden" id="mmPlanSel" style="margin-bottom:10px;width:100%"></select>
           <select class="sel hidden" id="mmDaySel" style="margin-bottom:10px;width:100%"></select>
-          <p class="hint" style="margin:0 0 4px">O mapa reconhece o músculo pelo nome do exercício (palavras-chave em português). Ativação secundária (ex: supino também recruta ombro e tríceps) entra no cálculo com peso reduzido. Exercícios com nomes fora do padrão comum podem não ser reconhecidos e ficam de fora do cálculo.</p>
+          <p class="hint" style="margin:0 0 4px">O mapa reconhece o músculo pelo nome do exercício (palavras-chave em português e em inglês, ex: "supino" ou "bench press"). Ativação secundária (ex: supino também recruta ombro e tríceps) entra no cálculo com peso reduzido. Exercícios com nomes fora do padrão comum podem não ser reconhecidos e ficam de fora do cálculo.</p>
           <div id="mmBody"></div>
         </div>
 
@@ -600,7 +600,17 @@ table.rank td.t{font-weight:600}
 
         <div class="grid2" style="margin-bottom:14px">
           <div class="card chart">
-            <span class="eyebrow">Exercícios mais realizados</span>
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+              <span class="eyebrow">Exercícios mais realizados</span>
+              <div style="display:flex;gap:12px;align-items:center">
+                <label style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);cursor:pointer">
+                  <input type="checkbox" class="chk" id="topExMusc" checked style="width:14px;height:14px">Musculação
+                </label>
+                <label style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);cursor:pointer">
+                  <input type="checkbox" class="chk" id="topExCardio" checked style="width:14px;height:14px">Cardio
+                </label>
+              </div>
+            </div>
             <div class="bars" id="topEx" style="margin-top:12px"></div>
           </div>
           <div class="card chart">
@@ -870,8 +880,8 @@ async function initTheme(){
 
 /* ============ example data ============ */
 function exampleWorkouts(){
-  const biset = (name,series)=>({ id:uid(), name, load:'', series, note:'Biset', done:false });
-  const cardio = ()=>({ id:uid(), name:'Esteira', load:'', series:'3 min', note:'Corrida', done:false });
+  const biset = (name,series)=>({ id:uid(), name, series, note:'Biset' });
+  const cardio = ()=>({ id:uid(), name:'Esteira', series:'3 min', note:'Corrida' });
   return [
     { letter:'A', name:'peito superior, ombros e costas', exercises:[
       biset('Chest press inclinado','3 × 8–12'),
@@ -910,8 +920,8 @@ let calRef = new Date();
 let selDay = null;
 let isDirty = false;
 let viewingDate = null;
-let dayBackup = null;
 let muscleScope = { mode:'all', planId:null, date:null };
+let topExFilter = { musc:true, cardio:true };
 
 const uid = () => Math.random().toString(36).slice(2,9);
 const todayISO = () => new Date().toLocaleDateString('sv');
@@ -929,10 +939,10 @@ function parseSeries(s){
   const r2 = m[3] ? num(m[3]) : r1;
   return { sets, reps:(r1+r2)/2 };
 }
-function exVolume(e){
+function exVolume(e, loadVal){
   const p = parseSeries(e.series);
   if (!p) return 0;
-  return num(e.load) * p.sets * p.reps;
+  return num(loadVal) * p.sets * p.reps;
 }
 
 function newPlan(useExample){
@@ -944,7 +954,7 @@ function newPlan(useExample){
     workouts: useExample ? exampleWorkouts() : [ { letter:'A', name:'', exercises:[ blankEx() ] } ]
   };
 }
-function blankEx(){ return { id:uid(), name:'', load:'', series:'', note:'', done:false }; }
+function blankEx(){ return { id:uid(), name:'', series:'', note:'' }; }
 function plan(){ return S.plans.find(p=>p.id===S.activePlan) || null; }
 function wk(){ const p=plan(); if(!p) return null; return p.workouts.find(w=>w.letter===S.activeLetter) || p.workouts[0] || null; }
 
@@ -955,6 +965,60 @@ async function load(){
   if (!S.plans.length){ const p = newPlan(true); S.plans.push(p); S.activePlan = p.id; }
   if (!plan()) S.activePlan = S.plans[0].id;
   if (!wk()) S.activeLetter = plan().workouts[0].letter;
+  migrateLegacyExerciseState();
+}
+
+/* ============ estado do dia em edição (rascunho) ============
+   Carga e "feito" são valores do DIA sendo editado, não da rotina. Ficam separados
+   da estrutura da rotina (nome/séries/execução/ordem), guardados em S.draft, sempre
+   escopados a uma combinação específica (rotina + treino + data) — trocar de dia,
+   de treino ou de rotina começa um rascunho novo automaticamente, sem misturar
+   valores de um dia com o de outro nem "vazar" para dentro da rotina salva. */
+function draftKey(){ const p=plan(); if(!p) return null; return p.id+'|'+S.activeLetter+'|'+(viewingDate||todayISO()); }
+function ensureDraft(){
+  const k = draftKey();
+  if (!S.draft || S.draft.scope !== k) S.draft = { scope:k, values:{} };
+  return S.draft;
+}
+function draftFor(exId){ return ensureDraft().values[exId] || {}; }
+function clearDraft(){ S.draft = null; }
+function lastLoadFor(name){
+  const nm = String(name||'').trim().toLowerCase(); if (!nm) return '';
+  const last = S.history.filter(h=>h.exercise.toLowerCase()===nm).sort((a,b)=>a.date<b.date?-1:1).pop();
+  return last ? String(last.load) : '';
+}
+function displayLoad(e){
+  const dv = draftFor(e.id);
+  return dv.load !== undefined ? dv.load : lastLoadFor(e.name);
+}
+function displayDone(e){ return !!draftFor(e.id).done; }
+function stripLegacyExerciseFields(){
+  S.plans.forEach(p=>p.workouts.forEach(ww=>ww.exercises.forEach(e=>{ delete e.load; delete e.done; })));
+}
+function migrateLegacyExerciseState(){
+  // versões antigas guardavam carga/feito dentro do próprio exercício da rotina.
+  // preserva o que estava em edição hoje (se houver) movendo pro rascunho do dia,
+  // e limpa esses campos de todos os exercícios pra não ficarem "grudados" na rotina.
+  let seeded = false;
+  const w = wk();
+  const seed = {};
+  if (w){
+    w.exercises.forEach(e=>{
+      if (e.load || e.done){ seed[e.id] = { load: e.load||'', done: !!e.done }; seeded = true; }
+    });
+  }
+  stripLegacyExerciseFields();
+  if (seeded) S.draft = { scope: draftKey(), values: seed };
+}
+function reconcileAfterImport(){
+  if (!Array.isArray(S.plans)) S.plans = [];
+  if (!Array.isArray(S.checkins)) S.checkins = [];
+  if (!Array.isArray(S.history)) S.history = [];
+  if (!S.plans.length){ const p = newPlan(true); S.plans.push(p); S.activePlan = p.id; }
+  if (!plan()) S.activePlan = S.plans[0].id;
+  if (!wk()) S.activeLetter = plan().workouts[0].letter;
+  viewingDate = null; selDay = null; isDirty = false; S.draft = null;
+  stripLegacyExerciseFields();
 }
 
 function toast(msg){
@@ -1041,11 +1105,6 @@ function renderCalFoot(){
     await save(); renderCal(); renderReports();
   };
 }
-function volOfLetter(l){
-  const p = plan(); if(!p) return 0;
-  const w = p.workouts.find(x=>x.letter===l); if(!w) return 0;
-  return w.exercises.reduce((s,e)=>s+exVolume(e), 0);
-}
 function renderCalStats(){
   const y = calRef.getFullYear(), m = calRef.getMonth();
   const inMonth = uniqDates(S.checkins.filter(c=>{
@@ -1071,59 +1130,62 @@ function daysSinceLast(){
   return Math.max(0, Math.round((new Date().setHours(0,0,0,0) - last)/864e5));
 }
 
-/* ============ load a past day's data into the main table ============ */
-function restoreDayBackup(){
-  if (dayBackup){
-    S.activePlan = dayBackup.planId; S.activeLetter = dayBackup.letter;
-    const w2 = wk(); if (w2) w2.exercises = dayBackup.exercises;
-  }
-  dayBackup = null; viewingDate = null; isDirty = false;
-}
-
+/* ============ navegação entre dias ============
+   Trocar de dia nunca mexe na rotina (nome/exercícios/ordem) — só troca qual
+   rascunho (S.draft) está sendo mostrado/editado. Isso elimina a necessidade de
+   fazer backup/restore da rotina ao navegar. */
 async function handleDayClick(iso){
   const wasSelected = selDay===iso;
   if (wasSelected){
-    if (viewingDate===iso) restoreDayBackup();
+    if (viewingDate===iso){ viewingDate = null; clearDraft(); }
     selDay = null;
     renderAll();
     return;
   }
 
-  const anyCk = S.checkins.some(c=>c.date===iso);
-  const cks = S.checkins.filter(c=>c.date===iso && c.items && c.items.some(it=>it.load));
-  if (!cks.length){
-    selDay = iso; renderCal();
-    if (anyCk) toast('Esse dia não tem cargas registradas para mostrar.');
-    return;
-  }
-
   if (isDirty){
     const ok = await showModal({
-      title:'Carregar treino de outro dia',
-      message:'Você tem alterações não salvas no treino atual. Ao carregar os dados de '+fmtBR(iso)+', você pode perder o que ainda não foi salvo. Clique em Atualizar rotina ou Registrar treino antes, se quiser manter essas alterações.',
-      confirmLabel:'Carregar mesmo assim', danger:true
+      title:'Abrir outro dia',
+      message:'Você tem uma alteração não salva (um campo em edição) no treino atual. Ao abrir '+fmtBR(iso)+', ela pode se perder. Clique fora do campo para confirmar antes, se quiser manter essa alteração.',
+      confirmLabel:'Abrir mesmo assim', danger:true
     });
     if (!ok) return;
   }
-
-  const target = cks.find(c=>c.letter===S.activeLetter) || cks[0];
-  const targetPlan = S.plans.find(pl=>pl.id===target.planId);
-  if (!targetPlan){ selDay=iso; renderCal(); toast('A rotina daquele dia não existe mais.'); return; }
-  const targetW = targetPlan.workouts.find(w=>w.letter===target.letter);
-  if (!targetW){ selDay=iso; renderCal(); toast('Esse treino não existe mais na rotina.'); return; }
-
-  if (!dayBackup){
-    dayBackup = { planId:S.activePlan, letter:S.activeLetter, exercises: JSON.parse(JSON.stringify(wk()?.exercises||[])) };
-  }
-  S.activePlan = target.planId; S.activeLetter = target.letter;
-  const w2 = wk();
-  target.items.forEach(it=>{
-    const ex = w2.exercises.find(e=>e.name.trim().toLowerCase()===it.name.toLowerCase());
-    if (ex){ ex.load = it.load || ''; if (it.series) ex.series = it.series; ex.done = !!it.done; }
-  });
   isDirty = false;
-  viewingDate = iso;
+
+  // qualquer treino registrado nesse dia (com ou sem carga preenchida)
+  const cks = S.checkins.filter(c=>c.date===iso && c.items && c.items.length);
+
+  if (cks.length){
+    // dia com treino registrado: mostra exatamente o que foi feito naquele dia
+    const target = cks.find(c=>c.letter===S.activeLetter) || cks[0];
+    const targetPlan = S.plans.find(pl=>pl.id===target.planId);
+    const targetW = targetPlan && targetPlan.workouts.find(w=>w.letter===target.letter);
+    if (!targetPlan || !targetW){
+      selDay = iso; renderCal();
+      toast('A rotina usada naquele dia não existe mais.');
+      return;
+    }
+    S.activePlan = target.planId; S.activeLetter = target.letter;
+    viewingDate = iso;
+    const d = ensureDraft();
+    target.items.forEach(it=>{
+      // casa pelo id do exercício (registros novos); em registros antigos sem id,
+      // casa pelo nome, pulando exercícios já preenchidos nesta mesma reconstrução
+      // (evita que dois exercícios com o mesmo nome, ex. "Esteira" repetida, colidam).
+      let ex = it.exId ? targetW.exercises.find(e=>e.id===it.exId) : null;
+      if (!ex) ex = targetW.exercises.find(e=>e.name.trim().toLowerCase()===it.name.toLowerCase() && d.values[e.id]===undefined);
+      if (ex) d.values[ex.id] = { load: it.load || '', done: !!it.done };
+    });
+  } else {
+    // dia sem nenhum treino registrado: mostra a rotina atual com a última carga
+    // conhecida de cada exercício (nada de campos em branco nem marcações antigas)
+    viewingDate = iso;
+    ensureDraft();
+  }
+
   selDay = iso;
+  goToTab('treino');
   renderAll();
 }
 
@@ -1161,21 +1223,14 @@ function renderSaved(){
 function esc(s){ return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
 async function updateRoutineNow(){
-  const p = plan(); if (!p) return 0;
-  const d = todayISO(); let n = 0;
-  p.workouts.forEach(w=>w.exercises.forEach(e=>{
-    const nm = e.name.trim(), l = num(e.load);
-    if (!nm || !l) return;
-    const last = S.history.filter(h=>h.exercise.toLowerCase()===nm.toLowerCase()).sort((a,b)=>a.date<b.date?-1:1).pop();
-    if (last && last.date===d){ last.load=l; last.series=e.series; return; }
-    if (last && last.load===l && last.series===e.series) return;
-    S.history.push({ date:d, exercise:nm, load:l, series:e.series, letter:w.letter });
-    n++;
-  }));
-  p.updatedAt = d;
+  // "Atualizar rotina" grava só a estrutura: nomes, séries/execução e ordem dos
+  // exercícios de cada treino. Não mexe em carga nem em histórico — isso é papel
+  // do "Registrar treino" — e vale pra rotina inteira, não muda com o dia que
+  // você está olhando no calendário.
+  const p = plan(); if (!p) return;
+  p.updatedAt = todayISO();
   isDirty = false;
   await save();
-  return n;
 }
 
 async function saveAsNewPlanFromCurrent(){
@@ -1212,7 +1267,7 @@ async function switchToPlan(targetId){
   }
   S.activePlan = targetId;
   S.activeLetter = plan().workouts[0].letter;
-  viewingDate = null; dayBackup = null; isDirty = false;
+  viewingDate = null; clearDraft(); isDirty = false;
   await save(); renderAll();
   return true;
 }
@@ -1223,10 +1278,28 @@ function renderDayBanner(){
   const b = document.getElementById('dayBanner');
   if (!viewingDate){ b.classList.add('hidden'); return; }
   b.classList.remove('hidden');
-  document.getElementById('dayBannerText').textContent = 'Mostrando os dados registrados em '+fmtBR(viewingDate)+'.';
+  const hasCheckin = S.checkins.some(c=>c.date===viewingDate && c.letter===S.activeLetter);
+  document.getElementById('dayBannerText').textContent = hasCheckin
+    ? 'Mostrando o treino registrado em '+fmtBR(viewingDate)+'. Editar e clicar em Registrar treino substitui esse registro.'
+    : fmtBR(viewingDate)+' não tem treino registrado — as cargas abaixo mostram o último valor conhecido de cada exercício. Ajuste se precisar e clique em Registrar treino para registrar esse dia.';
 }
 function renderEditor(){
   const p = plan(); if(!p) return;
+  // preserva o foco (e a posição do cursor) da célula em edição através do rebuild da
+  // tabela — sem isso, reconstruir a tabela no meio de uma navegação por Tab jogaria o
+  // foco fora, arriscando perder o que o usuário estava digitando no próximo campo.
+  const prevFocus = document.activeElement;
+  let focusInfo = null;
+  if (prevFocus && prevFocus.closest && prevFocus.closest('#exBody')){
+    const tr = prevFocus.closest('tr');
+    focusInfo = {
+      exId: tr && tr.dataset.ex,
+      isOrd: prevFocus.classList.contains('ord-input'),
+      field: prevFocus.dataset ? prevFocus.dataset.f : undefined,
+      selStart: typeof prevFocus.selectionStart==='number' ? prevFocus.selectionStart : null,
+      selEnd: typeof prevFocus.selectionEnd==='number' ? prevFocus.selectionEnd : null,
+    };
+  }
   const sel = document.getElementById('planSelect');
   sel.innerHTML = S.plans.map(pl=>`<option value="${pl.id}">${esc(pl.title||fmtBR(pl.createdAt))}</option>`).join('');
   sel.value = p.id;
@@ -1251,17 +1324,19 @@ function renderEditor(){
 
   const w = wk(); if(!w) return;
   const prs = prMap();
-  const list = w.exercises.slice().sort((a,b)=>(a.done?1:0)-(b.done?1:0));
+  const list = w.exercises.slice().sort((a,b)=>(displayDone(a)?1:0)-(displayDone(b)?1:0));
   const body = document.getElementById('exBody');
   body.innerHTML = list.map(e=>{
-    const isPR = e.name.trim() && prs[e.name.trim().toLowerCase()] && num(e.load) >= prs[e.name.trim().toLowerCase()] && num(e.load)>0;
+    const ld = displayLoad(e);
+    const done = displayDone(e);
+    const isPR = e.name.trim() && prs[e.name.trim().toLowerCase()] && num(ld) >= prs[e.name.trim().toLowerCase()] && num(ld)>0;
     const ord = w.exercises.indexOf(e) + 1;
     const noMuscle = e.name.trim() && !isCardioName(e.name) && matchMuscles(e.name).length===0;
-    return `<tr data-ex="${e.id}" class="exrow ${e.done?'done-row':''}">
+    return `<tr data-ex="${e.id}" class="exrow ${done?'done-row':''}">
       <td data-label="Ordem"><input class="cell num ord-input" data-ord="1" value="${ord}" inputmode="numeric"></td>
-      <td data-label="Feito"><input type="checkbox" class="chk" data-f="done" ${e.done?'checked':''}></td>
+      <td data-label="Feito"><input type="checkbox" class="chk" data-f="done" ${done?'checked':''}></td>
       <td data-label="Exercício"><div class="name-wrap"><input class="cell" data-f="name" value="${esc(e.name)}" placeholder="Ex: supino reto">${noMuscle?'<span class="mm-warn" title="Não reconhecido pelo mapa muscular. Ajuste o nome para incluir uma palavra-chave conhecida (ex: supino, agachamento, remada...).">!</span>':''}</div></td>
-      <td data-label="Carga (kg)"><div class="load-wrap"><input class="cell num" data-f="load" value="${esc(e.load)}" placeholder="0" inputmode="decimal">${isPR?'<span class="pr" title="Recorde pessoal: a maior carga já registrada para este exercício">PR</span>':''}</div></td>
+      <td data-label="Carga (kg)"><div class="load-wrap"><input class="cell num" data-f="load" value="${esc(ld)}" placeholder="0" inputmode="decimal">${isPR?'<span class="pr" title="Recorde pessoal: a maior carga já registrada para este exercício">PR</span>':''}</div></td>
       <td data-label="Séries"><input class="cell" data-f="series" value="${esc(e.series)}" placeholder="3 × 8–12"></td>
       <td data-label="Execução"><input class="cell" data-f="note" value="${esc(e.note)}" placeholder="Biset"></td>
       <td><button class="rowx" data-rm="${e.id}">×</button></td>
@@ -1272,10 +1347,29 @@ function renderEditor(){
     const ex = w.exercises.find(e=>e.id===tr.dataset.ex);
     tr.querySelectorAll('[data-f]').forEach(inp=>{
       if (inp.type==='checkbox'){
-        inp.onchange = async ()=>{ ex.done = inp.checked; isDirty=false; await save(); renderEditor(); };
+        inp.onchange = async ()=>{
+          const d = ensureDraft();
+          d.values[ex.id] = { ...d.values[ex.id], done: inp.checked };
+          isDirty=false; await save(); renderEditor();
+        };
+      } else if (inp.dataset.f==='load'){
+        // só regrava e re-renderiza a tabela se o valor realmente mudou: assim, passar o
+        // foco por um campo sem editar (Tab, clicar e sair) não reconstrói a tabela à toa
+        // e não arrisca perder o que está sendo digitado no próximo campo.
+        const orig = inp.value;
+        inp.oninput = ()=>{
+          const d = ensureDraft();
+          d.values[ex.id] = { ...d.values[ex.id], load: inp.value };
+          isDirty = true; updateTotals();
+        };
+        // adia o rebuild pro próximo tick: deixa o navegador terminar de mover o foco
+        // (Tab) antes da tabela ser reconstruída, senão a captura de foco em renderEditor
+        // veria o campo antigo (que está sumindo), não o campo pra onde o usuário foi.
+        inp.onblur = ()=>{ isDirty=false; if (inp.value!==orig) setTimeout(()=>{ save(); renderEditor(); }, 0); };
       } else {
+        const orig = inp.value;
         inp.oninput = ()=>{ ex[inp.dataset.f] = inp.value; isDirty = true; updateTotals(); };
-        inp.onblur = ()=>{ isDirty=false; save(); renderEditor(); };
+        inp.onblur = ()=>{ isDirty=false; if (inp.value!==orig) setTimeout(()=>{ save(); renderEditor(); }, 0); };
       }
     });
     const ordInp = tr.querySelector('.ord-input');
@@ -1290,8 +1384,8 @@ function renderEditor(){
         w.exercises.splice(target - 1, 0, ex);
         isDirty = false;
         await save();
+        setTimeout(()=>renderEditor(), 0);
       }
-      renderEditor();
     };
     ordInp.onblur = commitOrder;
     ordInp.onchange = commitOrder;
@@ -1310,10 +1404,18 @@ function renderEditor(){
     };
   });
   updateTotals();
+  if (focusInfo && focusInfo.exId){
+    const rowSel = `tr[data-ex="${focusInfo.exId}"] `+(focusInfo.isOrd ? '.ord-input' : `[data-f="${focusInfo.field}"]`);
+    const el = body.querySelector(rowSel);
+    if (el){
+      el.focus();
+      if (focusInfo.selStart!=null && el.setSelectionRange){ try{ el.setSelectionRange(focusInfo.selStart, focusInfo.selEnd); }catch(e){} }
+    }
+  }
 }
 function updateTotals(){
   const w = wk(); if(!w) return;
-  const t = w.exercises.reduce((s,e)=>s+exVolume(e),0);
+  const t = w.exercises.reduce((s,e)=>s+exVolume(e, displayLoad(e)),0);
   document.getElementById('totVol').textContent = nf(t)+' kg';
 }
 function prMap(){
@@ -1344,24 +1446,31 @@ async function doCheckin(){
   const items = [];
   w.exercises.forEach(e=>{
     const nm = e.name.trim(); if (!nm) return;
-    const ld = num(e.load);
-    items.push({ name:nm, load:ld, series:e.series, done: !!e.done });
+    const ld = num(displayLoad(e));
+    items.push({ exId:e.id, name:nm, load:ld, series:e.series, done: displayDone(e) });
     if (!ld) return;
     const last = S.history.filter(h=>h.exercise.toLowerCase()===nm.toLowerCase()).sort((a,b)=>a.date<b.date?-1:1).pop();
     if (last && last.date===d){ last.load=ld; last.series=e.series; return; }
     if (last && last.load===ld && last.series===e.series) return;
     S.history.push({ date:d, exercise:nm, load:ld, series:e.series, letter:l });
   });
-  const vol = w.exercises.reduce((s,e)=>s+exVolume(e),0);
+  const vol = items.reduce((s,it)=>s+exVolume({series:it.series}, it.load),0);
   if (existing){ existing.items = items; existing.volume = vol; existing.planId = S.activePlan; }
   else { S.checkins.push({ date:d, letter:l, planId:S.activePlan, volume:vol, items }); }
-  w.exercises.forEach(e=>{ e.done=false; });
 
-  restoreDayBackup();
+  clearDraft();
+  viewingDate = null;
   selDay = null;
   calRef = new Date(d+'T00:00:00');
   await save(); renderCal(); renderEditor(); renderSaved(); renderReports();
   toast('Treino '+l+' registrado em '+fmtBR(d)+'.');
+}
+
+function goToTab(name){
+  document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on', x.dataset.tab===name));
+  document.getElementById('tab-treino').classList.toggle('hidden', name!=='treino');
+  document.getElementById('tab-relatorios').classList.toggle('hidden', name!=='relatorios');
+  if (name==='relatorios') renderReports();
 }
 
 function bindActions(){
@@ -1384,7 +1493,7 @@ function bindActions(){
   };
 
   document.getElementById('dayBannerBack').onclick = ()=>{
-    restoreDayBackup();
+    viewingDate = null; clearDraft();
     selDay = null;
     renderAll();
   };
@@ -1398,7 +1507,7 @@ function bindActions(){
     if (!ok) return;
     const p = newPlan(false);
     S.plans.unshift(p); S.activePlan = p.id; S.activeLetter = p.workouts[0].letter;
-    viewingDate = null; dayBackup = null; isDirty = false;
+    viewingDate = null; clearDraft(); isDirty = false;
     await save(); renderAll(); toast('Nova rotina criada');
   };
 
@@ -1434,17 +1543,9 @@ function bindActions(){
   };
 
   document.getElementById('savePlan').onclick = async ()=>{
-    if (viewingDate){
-      await showModal({
-        title:'Você está vendo um dia passado',
-        message:'Volte para hoje antes de atualizar a rotina, para não salvar os valores de '+fmtBR(viewingDate)+' como se fossem os atuais.',
-        confirmLabel:'Entendi', onlyOk:true
-      });
-      return;
-    }
-    const n = await updateRoutineNow();
+    await updateRoutineNow();
     renderAll();
-    toast(n ? `Rotina atualizada. ${n} carga(s) no histórico.` : 'Rotina atualizada.');
+    toast('Rotina atualizada.');
   };
 
   document.getElementById('checkin').onclick = doCheckin;
@@ -1463,13 +1564,10 @@ function bindActions(){
     renderMuscleMap();
   };
 
-  document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
-    document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));
-    t.classList.add('on');
-    document.getElementById('tab-treino').classList.toggle('hidden', t.dataset.tab!=='treino');
-    document.getElementById('tab-relatorios').classList.toggle('hidden', t.dataset.tab!=='relatorios');
-    if (t.dataset.tab==='relatorios') renderReports();
-  });
+  document.getElementById('topExMusc').onchange = (e)=>{ topExFilter.musc = e.target.checked; renderTopEx(); };
+  document.getElementById('topExCardio').onchange = (e)=>{ topExFilter.cardio = e.target.checked; renderTopEx(); };
+
+  document.querySelectorAll('.tab').forEach(t=>t.onclick=()=> goToTab(t.dataset.tab));
 
   function showExportView(dataStr, filename){
     const overlay = document.getElementById('modalOverlay');
@@ -1553,7 +1651,7 @@ function bindActions(){
       try{
         const parsed = JSON.parse(ta.value);
         S = parsed;
-        viewingDate=null; dayBackup=null; isDirty=false; selDay=null;
+        reconcileAfterImport();
         await save(); renderAll();
         overlay.classList.add('hidden'); overlay.onclick=null;
         toast('Dados importados');
@@ -1591,7 +1689,7 @@ function bindActions(){
     const f = e.target.files[0]; if(!f) return;
     const r = new FileReader();
     r.onload = async ()=>{
-      try{ S = JSON.parse(r.result); viewingDate=null; dayBackup=null; isDirty=false; selDay=null; await save(); renderAll(); toast('Dados importados'); }
+      try{ S = JSON.parse(r.result); reconcileAfterImport(); await save(); renderAll(); toast('Dados importados'); }
       catch(err){ toast('Arquivo inválido'); }
     };
     r.readAsText(f);
@@ -1623,7 +1721,7 @@ const MUSCLES = [
   { id:'panturrilha', label:'Panturrilha' },
 ];
 const MUSCLE_RULES = [
-  [['supino','crucifixo','peito','flexao de braco','chest','bench press','chest press','pec deck','fly','flye','push up','push-up','pushup'], 'peito', ['invertido','inverso','invertida','reverse fly','rear delt']],
+  [['supino','crucifixo','peito','flexao de braco','chest','bench press','chest press','pec deck','fly','flye','push up','push-up','pushup','incline press','decline press','cable fly'], 'peito', ['invertido','inverso','invertida','reverse fly','rear delt']],
   [['encolhimento','trapezio','shrug','shrugs'], 'trapezio'],
   [['pulldown','puxada','lat pulldown','puxada frente','puxada alta','puxada aberta','puxada triangulo','barra fixa','pull up','pull-up','pullup','graviton','dorsal','lats'], 'dorsal'],
   [['remada','row','face pull','remada baixa','remada alta','remada curvada','remada cavalinho','remada unilateral','remada serrote','t-bar row','crucifixo invertido','crucifixo inverso','reverse fly','rear delt'], 'escapula'],
@@ -1631,11 +1729,11 @@ const MUSCLE_RULES = [
   [['desenvolvimento','elevacao lateral','ombro','arnold','shoulder press','lateral raise','front raise','overhead press','military press','shoulder','delt'], 'ombros'],
   [['rosca inversa','antebraco','punho','forearm','wrist curl','reverse curl'], 'antebraco'],
   [['rosca','biceps','bicep curl','biceps curl','dumbbell curl','barbell curl','hammer curl','preacher curl'], 'biceps', ['inversa','reverse curl']],
-  [['triceps','frances','mergulho','testa','tricep','triceps extension','tricep extension','pushdown','skull crusher','dip','dips','kickback'], 'triceps'],
-  [['abdominal','abdome','prancha','crunch','plank','sit up','situp','sit-up','core','oblique'], 'abdomen'],
-  [['hip thrust','gluteo','abducao','glute','glute bridge','hip abduction','kickback gluteo'], 'gluteos'],
-  [['agachamento','leg press','extensora','avanco','afundo','squat','lunge','leg extension','front squat','goblet squat'], 'quadriceps'],
-  [['stiff','rdl','flexora','posterior de coxa','hamstring','leg curl','romanian deadlift'], 'posterior_coxa'],
+  [['triceps','frances','mergulho','testa','tricep','triceps extension','tricep extension','pushdown','skull crusher','dip','dips','tricep kickback','triceps kickback','kickback triceps','close grip bench press'], 'triceps'],
+  [['abdominal','abdome','prancha','crunch','plank','sit up','situp','sit-up','core','oblique','leg raise','hanging leg raise','v-up'], 'abdomen'],
+  [['hip thrust','gluteo','abducao','glute','glute bridge','hip abduction','kickback gluteo','donkey kickback','cable kickback','glute kickback','kickback','frog pump','hip extension'], 'gluteos', ['tricep','triceps']],
+  [['agachamento','leg press','extensora','avanco','afundo','squat','lunge','leg extension','front squat','goblet squat','step up','step-up'], 'quadriceps'],
+  [['stiff','rdl','flexora','posterior de coxa','hamstring','leg curl','romanian deadlift','nordic curl'], 'posterior_coxa'],
   [['panturrilha','gemeos','calf','calve','calf raise'], 'panturrilha'],
 ];
 /* ativação secundária: peso varia por combinação exercício→músculo (estimativa por biomecânica geral,
@@ -1669,7 +1767,7 @@ const SECONDARY_MUSCLE_RULES = [
 function normalizeText(s){
   return String(s||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
 }
-const CARDIO_KEYWORDS = ['esteira','corrida','cardio','bike','eliptico','run','treadmill','bicicleta','remo ergometro','elliptical'];
+const CARDIO_KEYWORDS = ['esteira','corrida','cardio','bike','eliptico','run','treadmill','bicicleta','remo ergometro','elliptical','rowing machine','rower','jump rope','pular corda','stairmaster','stair climber','caminhada','jogging','walk','spinning','remo indoor'];
 function isCardioName(rawName){
   const n = normalizeText(rawName);
   return CARDIO_KEYWORDS.some(k=>n.includes(normalizeText(k)));
@@ -1740,10 +1838,12 @@ const ARM_OUTLINE_R = [
   [99,35],[111,45],[115,70],[111,97],[107,122],[101,143],[104,156],[95,162],[88,155],[91,142],[96,120],[93,96],[89,69],[87,48]
 ];
 const DELT_R      = [[86,36],[99,34],[108,44],[105,58],[92,60],[82,50]];
-const PEC_R        = [[65,46],[78,44],[87,52],[85,68],[76,79],[66,75],[63,60]];
+const TRAP_FRONT_R = [[65,30],[76,32],[81,40],[75,46],[65,48]];
+const PEC_R        = [[65,45],[80,43],[89,53],[87,74],[77,88],[65,84],[62,62]];
+const ABDOMEN       = [[65,84],[81,89],[85,103],[88,118],[65,125],[42,118],[45,103],[49,89]];
 const BICEP_R      = [[93,38],[99,40],[97,70],[95,96],[89,92],[88,58]];
 const TRICEP_R     = [[100,40],[112,46],[111,75],[102,97],[98,90],[99,60]];
-const FOREARM_R    = [[94,98],[106,99],[104,120],[102,140],[90,139],[92,119]];
+const FOREARM_R    = [[94,98],[107,99],[105,124],[100,148],[89,147],[92,120]];
 const QUAD_R        = [[90,119],[89,156],[81,201],[58,204],[60,161],[75,122]];
 const CALF_R        = [[81,201],[82,233],[74,266],[63,268],[60,235],[57,206]];
 const GLUTE_R       = [[90,119],[89,145],[70,150],[60,142],[65,120]];
@@ -1765,15 +1865,10 @@ function buildBodySVG(heat){
     <path d="${crToBezierPath(mirrorPts(ARM_OUTLINE_R))}" fill="${NEUTRAL}"/>
   `;
 
-  const absCells = [0,1,2].map(row=>{
-    const y = 76 + row*15;
-    return `<rect x="54" y="${y}" width="11" height="13" rx="4" fill="${g('abdomen')}" stroke="none"/>
-      <rect x="67" y="${y}" width="11" height="13" rx="4" fill="${g('abdomen')}" stroke="none"/>`;
-  }).join('');
-
   const frontMuscles = `
+    ${blob(TRAP_FRONT_R,g('trapezio'))}${blob(mirrorPts(TRAP_FRONT_R),g('trapezio'))}
     ${blob(PEC_R,g('peito'))}${blob(mirrorPts(PEC_R),g('peito'))}
-    ${absCells}
+    ${blob(ABDOMEN,g('abdomen'))}
     ${blob(QUAD_R,g('quadriceps'))}${blob(mirrorPts(QUAD_R),g('quadriceps'))}
     ${blob(CALF_R,g('panturrilha'))}${blob(mirrorPts(CALF_R),g('panturrilha'))}
     ${blob(DELT_R,g('ombros'))}${blob(mirrorPts(DELT_R),g('ombros'))}
@@ -1894,16 +1989,7 @@ function renderReports(){
     ['Volume 30 dias', nf(vol30)+' kg', 'carga x séries x reps']
   ].map(([l,v,i])=>`<div class="kpi"><span>${l}</span><b>${v}</b><i>${i}</i></div>`).join('');
 
-  const cnt = {};
-  S.checkins.forEach(c=>{
-    const p = S.plans.find(x=>x.id===c.planId) || plan();
-    const w = p?.workouts.find(x=>x.letter===c.letter);
-    w?.exercises.forEach(e=>{ const n=e.name.trim(); if(n) cnt[n]=(cnt[n]||0)+1; });
-  });
-  const top = Object.entries(cnt).sort((a,b)=>b[1]-a[1]).slice(0,8);
-  document.getElementById('topEx').innerHTML = top.length
-    ? bars(top.map(([n,v])=>[n,v,v+'x']))
-    : '<p class="hint">Registre treinos para ver este gráfico.</p>';
+  renderTopEx();
 
   const dist = {};
   S.checkins.forEach(c=>dist[c.letter]=(dist[c.letter]||0)+1);
@@ -1917,6 +2003,23 @@ function renderReports(){
   renderVolChart();
   renderExSelect();
   renderMuscleMap();
+}
+function renderTopEx(){
+  const cnt = {};
+  S.checkins.forEach(c=>{
+    (c.items||[]).forEach(it=>{
+      const n = it.name && it.name.trim(); if (!n) return;
+      const cardio = isCardioName(n);
+      if (cardio && !topExFilter.cardio) return;
+      if (!cardio && !topExFilter.musc) return;
+      cnt[n] = (cnt[n]||0) + 1;
+    });
+  });
+  const top = Object.entries(cnt).sort((a,b)=>b[1]-a[1]).slice(0,8);
+  const box = document.getElementById('topEx');
+  if (top.length){ box.innerHTML = bars(top.map(([n,v])=>[n,v,v+'x'])); return; }
+  if (!topExFilter.musc && !topExFilter.cardio){ box.innerHTML = '<p class="hint">Marque ao menos um tipo (musculação ou cardio) para ver o gráfico.</p>'; return; }
+  box.innerHTML = '<p class="hint">Nenhum exercício desse tipo registrado ainda.</p>';
 }
 function bars(rows){
   const max = Math.max(...rows.map(r=>r[1]),1);
